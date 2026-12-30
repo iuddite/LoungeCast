@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>LoungeCast</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:"LG Smart UI",Arial,sans-serif;color:#f2efe9}
+#stage{position:fixed;top:0;left:0;width:100%;height:100%;background:#000}
+#v,#c{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;display:none}
+#msg{position:absolute;left:0;right:0;top:42%;text-align:center;font-size:34px}
+#sub{font-size:20px;color:#a9a49b;margin-top:14px}
+#hint{position:absolute;left:50%;bottom:7%;transform:translateX(-50%);background:rgba(20,20,20,.85);padding:14px 26px;border-radius:8px;font-size:22px;display:none}
+</style></head><body>
+<div id="stage"><video id="v" playsinline></video><canvas id="c"></canvas>
+<div id="msg"><div id="big">Connecting to your phone</div><div id="sub"></div></div>
+<div id="hint"></div></div>
+<script>
+// Written for the old browser in 2018 LG TVs (Chromium 53), so plain ES5 only.
+(function () {
+  'use strict';
+  function el(i) { return document.getElementById(i); }
+  var stage = el('stage'), canvas = el('c'), video = el('v');
+  var ws = null, lastMsg = 0, mode = '', wanted = 'auto', videoFailed = false, ended = false;
+
+  function show(big, sub) {
+    el('msg').style.display = big ? 'block' : 'none';
+    el('big').textContent = big || '';
+    el('sub').textContent = sub || '';
+  }
+  function send(s) { if (ws && ws.readyState === 1) { ws.send(s); } }
+
+  // ---- hint, full screen and sound ----
+  var hintTimer = 0, needTap = false;
+  function hint(text, ms) {
+    el('hint').textContent = text;
+    el('hint').style.display = text ? 'block' : 'none';
+    clearTimeout(hintTimer);
+    if (text && ms) { hintTimer = setTimeout(function () { hint(''); }, ms); }
+  }
+  function isFull() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+  function askTap() {
+    if (needTap) { hint('Press OK on the remote for sound and full screen'); }
+    else if (!isFull()) { hint('Press OK on the remote for full screen', 10000); }
+  }
+  function tap() {
+    needTap = false;
+    hint('');
+    var f = stage.requestFullscreen || stage.webkitRequestFullscreen;
+    if (f && !isFull()) { try { var p = f.call(stage); if (p && p.catch) { p.catch(function () {}); } } catch (e) {} }
+    video.muted = false;
+    if (mode === 'video' && video.paused) { play(); }
+    if (actx && actx.resume) { actx.resume(); }
+  }
+  document.addEventListener('click', tap);
+  document.addEventListener('keydown', function (e) { if (e.keyCode === 13) { e.preventDefault(); tap(); } });
+
+  // ---- video mode ----
+  var ms = null, sbs = [], codecs = null, base = -1, url = null, startedAt = 0;
+  var target = 0.35, lastSeek = 0, lastTime = -1, movedAt = 0, grewAt = 0, lastEnd = 0, rebuilds = [], everPlayed = false;
+
+  function dropVideo() {
+    if (url) { try { URL.revokeObjectURL(url); } catch (e) {} }
+    ms = null; sbs = []; url = null; base = -1;
+    try { video.pause(); video.removeAttribute('src'); video.load(); } catch (e2) {}
+  }
+  function play() {
+    var p;
+    try { p = video.play(); } catch (e) { return; }
+    if (p && p.catch) {
+      p.catch(function (e) {
+        if (e && e.name === 'NotAllowedError' && !video.muted) {
+          video.muted = true; needTap = true; askTap(); play();
+        }
+      });
+    }
+  }
+  function buildVideo() {
+    dropVideo();
+    var now = Date.now();
+    startedAt = movedAt = grewAt = now; lastTime = -1; lastEnd = 0; lastSeek = 0;
+    var vt = 'video/mp4; codecs="' + codecs.v + '"', at = 'audio/mp4; codecs="' + codecs.a + '"';
+    if (!window.MediaSource || !MediaSource.isTypeSupported(vt)) { return giveUpVideo(); }
+    if (codecs.a && !MediaSource.isTypeSupported(at)) { codecs.a = null; }
+    var m = ms = new MediaSource(), s = [];
+    s.push({ kind: 'v', type: vt, q: [], sb: null });
+    if (codecs.a) { s.push({ kind: 'a', type: at, q: [], sb: null }); }
+    sbs = s;
+    m.addEventListener('sourceopen', function () {
+      if (m !== ms || s[0].sb) { return; }
+      try {
+        for (var i = 0; i < s.length; i++) { s[i].sb = m.addSourceBuffer(s[i].type); }
+        m.duration = Infinity;
+      } catch (e) { giveUpVideo(); }
+    });
+    url = URL.createObjectURL(m);
+    video.src = url;
+    video.style.display = 'block'; canvas.style.display = 'none';
+  }
+  function giveUpVideo() {
+    videoFailed = true;
+    dropVideo();
+    pick();
+  }
+  function rebuild() {
+    var now = Date.now(), keep = [], i;
+    for (i = 0; i < rebuilds.length; i++) { if (now - rebuilds[i] < 60000) { keep.push(rebuilds[i]); } }
+    keep.push(now); rebuilds = keep;
+    if (keep.length >= (everPlayed ? 3 : 2) && wanted !== 'video') { return giveUpVideo(); }
+    dropVideo();
+    send('mode video');
+  }
+  function onVideoPart(type, key, t, body) {
+    if (!sbs.length) { return; }
+    var track = (type === 1 || type === 2) ? sbs[0] : sbs[1];
+    if (!track) { return; }
+    if (type === 1 || type === 3) { track.q.push(body); return; }
+    if (base < 0) {
+      if (type !== 2 || !key) { return; }
+      base = t;
+    }
+    if (type === 4 && t < base) { return; }
+    track.q.push(body);
+  }
+  function pump() {
+    if (mode !== 'video' || !ms || ms.readyState !== 'open' || base < 0) { return; }
+    for (var i = 0; i < sbs.length; i++) {
+      var s = sbs[i], n = 0, j, all, p = 0;
+      if (!s.sb || s.sb.updating || !s.q.length) { continue; }
+      try {
+        if (!s.set) { s.sb.timestampOffset = -base / 1000; s.set = true; }
+        for (j = 0; j < s.q.length; j++) { n += s.q[j].byteLength; }
+        all = new Uint8Array(n);
+        for (j = 0; j < s.q.length; j++) { all.set(s.q[j], p); p += s.q[j].byteLength; }
+        s.sb.appendBuffer(all);
+        s.q = [];
+      } catch (e) {
+        if (e && e.name === 'QuotaExceededError' && video.currentTime > 2) {
+          try { s.sb.remove(0, video.currentTime - 1); } catch (e2) {}
+        } else { return rebuild(); }
+      }
+    }
+  }
+  function lag() {
+    var b = video.buffered;
+    return b && b.length ? b.end(b.length - 1) - video.currentTime : 0;
+  }
+  function control() {
+    if (mode !== 'video' || !ms) { return; }
+    var now = Date.now(), b = video.buffered;
+    if (video.error) { return rebuild(); }
+    if (!b.length) { if (now - startedAt > 7000) { rebuild(); } return; }
+    var end = b.end(b.length - 1), start = b.start(b.length - 1), t = video.currentTime, l = end - t;
+    if (end > lastEnd + 0.01) { lastEnd = end; grewAt = now; }
+    if (Math.abs(t - lastTime) > 0.02) { lastTime = t; movedAt = now; }
+    if (video.paused) {
+      if (end - start > target) { video.currentTime = Math.max(start, end - target); play(); movedAt = now; }
+      return;
+    }
+    if (t < start - 0.01) { video.currentTime = Math.max(start, end - target); lastSeek = now; }
+    else if (l > 3 + target && now - lastSeek > 4000) {
+      video.currentTime = end - target; lastSeek = now;
+      target = Math.min(target + 0.25, 2); // this TV needs a bigger cushion
+    } else if (l > target + 0.7) { if (video.playbackRate !== 1.08) { video.playbackRate = 1.08; } }
+    else if (l < target + 0.2 && video.playbackRate !== 1) { video.playbackRate = 1; }
+    // Data keeps arriving but the picture is stuck.
+    if (now - movedAt > 4000 && now - grewAt < 1500) { return rebuild(); }
+    if (now - startedAt > 7000 && !video.videoWidth) { return rebuild(); }
+    if (movedAt === now && video.videoWidth) { everPlayed = true; show(''); }
+  }
+  function trim() {
+    if (mode !== 'video' || !ms) { return; }
+    for (var i = 0; i < sbs.length; i++) {
+      var sb = sbs[i].sb;
+      try {
+        if (sb && !sb.updating && sb.buffered.length && sb.buffered.start(0) < video.currentTime - 12) {
+          sb.remove(0, video.currentTime - 6);
+        }
+      } catch (e) {}
+    }
+  }
+
+  // ---- picture mode ----
+  var ctx2d = canvas.getContext('2d'), actx = null, nextAt = 0, picMs = 0, clock = null;
+  function onPicture(t, body) {
+    var u = URL.createObjectURL(new Blob([body], { type: 'image/jpeg' })), im = new Image();
+    im.onload = function () {
+      if (mode === 'pic') {
+        if (canvas.width !== im.width || canvas.height !== im.height) { canvas.width = im.width; canvas.height = im.height; }
+        ctx2d.drawImage(im, 0, 0);
+        show('');
+        var d = Date.now() - t; // compared with the quickest picture so far
+        if (clock === null || d < clock) { clock = d; }
+        picMs = d - clock;
+      }
+      URL.revokeObjectURL(u); send('ack');
+    };
+    im.onerror = function () { URL.revokeObjectURL(u); send('ack'); };
+    im.src = u;
+  }
+  function onPcm(body) {
+    if (!actx) {
+      var A = window.AudioContext || window.webkitAudioContext;
+      if (!A) { return; }
+      actx = new A();
+      if (actx.state === 'suspended') { needTap = true; askTap(); }
+    }
+    if (actx.state === 'suspended') { return; }
+    var s = new Int16Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)), n = s.length >> 1;
+    if (!n || nextAt - actx.currentTime > 0.6) { return; }
+    var buf = actx.createBuffer(2, n, 48000), l = buf.getChannelData(0), r = buf.getChannelData(1), i;
+    for (i = 0; i < n; i++) { l[i] = s[2 * i] / 32768; r[i] = s[2 * i + 1] / 32768; }
+    var src = actx.createBufferSource();
+    src.buffer = buf; src.connect(actx.destination);
+    if (nextAt < actx.currentTime + 0.01) { nextAt = actx.currentTime + 0.15; }
+    src.start(nextAt); nextAt += buf.duration;
+  }
+
+  // ---- connection ----
+  function pick() {
+    var m = wanted === 'pic' || (wanted === 'auto' && videoFailed) ? 'pic' : 'video';
+    mode = m;
+    if (m === 'pic') { dropVideo(); video.style.display = 'none'; canvas.style.display = 'block'; clock = null; }
+    show('Starting', '');
+    send('mode ' + m);
+    askTap();
+  }
+  function connect() {
+    var w = new WebSocket('ws://' + location.host + location.pathname.replace(/\/+$/, '') + '/ws');
+    ws = w; w.binaryType = 'arraybuffer'; lastMsg = Date.now();
+    w.onmessage = function (e) {
+      if (w !== ws) { return; }
+      lastMsg = Date.now();
+      if (typeof e.data === 'string') {
+        var m = JSON.parse(e.data);
+        if (m.t === 'cfg') { ended = false; wanted = m.mode; if (wanted === 'video') { videoFailed = false; } pick(); }
+        else if (m.t === 'codecs' && mode === 'video') { codecs = m; buildVideo(); }
+        else if (m.t === 'end') { ended = true; }
+        return;
+      }
+      var d = new DataView(e.data), type = d.getUint8(0), key = d.getUint8(1) === 1, t = d.getUint32(4);
+      var body = new Uint8Array(e.data, 8);
+      if (type <= 4) { if (mode === 'video') { onVideoPart(type, key, t, body); } }
+      else if (type === 5) { onPicture(t, body); }
+      else if (type === 6 && mode === 'pic') { onPcm(body); }
+    };
+    w.onclose = function () { if (w === ws) { lost(); } };
+  }
+  function lost() {
+    var w = ws; ws = null; mode = '';
+    if (w) { try { w.close(); } catch (e) {} }
+    dropVideo(); video.style.display = 'none'; canvas.style.display = 'none'; hint('');
+    if (ended) { show('Casting stopped', 'It will pick up again when you cast from your phone'); }
+    else { show('Reconnecting to your phone', 'Keep the phone on the same Wi-Fi as the TV'); }
+    setTimeout(connect, ended ? 2500 : 800);
+  }
+  setInterval(pump, 40);
+  setInterval(control, 200);
+  setInterval(trim, 3000);
+  setInterval(function () {
+    if (!ws) { return; }
+    if (Date.now() - lastMsg > 7000) { return lost(); }
+    if (mode) { send('stat ' + mode + ' ' + Math.round(mode === 'video' ? lag() * 1000 : picMs)); }
+  }, 1000);
+  connect();
+})();
+</script></body></html>

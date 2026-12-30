@@ -1,0 +1,38 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'uk.iuddite.loungecast'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'uk.iuddite.loungecast'
+        minSdk 29
+        targetSdk 34
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+        versionName '1.0'
+    }
+
+    // One fixed key kept in the project, so every new APK installs over the old one.
+    signingConfigs {
+        personal {
+            storeFile file('personal.keystore')
+            storePassword 'loungecast'
+            keyAlias 'loungecast'
+            keyPassword 'loungecast'
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.personal
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint { checkReleaseBuilds false }
+}
