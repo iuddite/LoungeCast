@@ -6,7 +6,7 @@ Casts an Android phone's screen and sound to an LG webOS TV over your own Wi-Fi.
 
 1. Make a new private repo and upload everything in this folder.
 2. If the web uploader skips the hidden `.github` folder, choose **Add file > Create new file**, name it `.github/workflows/build.yml`, and paste in the contents of the separate `build.yml`.
-3. Open **Actions**, pick the finished run, and download **LoungeCast**. The APK is inside the zip.
+3. When the run under **Actions** goes green, open **Releases** on the repo page and download `LoungeCast.apk`.
 
 Every build is signed with the key in `app/personal.keystore`, so new versions install over old ones. Keep the repo private.
 
