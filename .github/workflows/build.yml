@@ -4,11 +4,13 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write # needed to publish the APK as a release
+
 jobs:
   build:
     runs-on: ubuntu-22.04
-    permissions:
-      contents: read
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -20,7 +22,12 @@ jobs:
           gradle-version: '8.10.2'
       - run: gradle --no-daemon :app:assembleRelease
       - run: mv app/build/outputs/apk/release/app-release.apk LoungeCast.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LoungeCast
-          path: LoungeCast.apk
+      # Published as a release, which doesn't use the Actions storage allowance.
+      - name: Publish the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}-${{ github.run_attempt }}" LoungeCast.apk \
+            --target "${{ github.sha }}" \
+            --title "LoungeCast build ${{ github.run_number }}" \
+            --notes "Download LoungeCast.apk below and open it on the phone."
